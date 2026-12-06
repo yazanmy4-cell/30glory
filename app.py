@@ -3671,6 +3671,81 @@ def create_web_app() -> aiohttp.web.Application:
 
     return app
 
+
+async def _autoload_teams():
+    existing_teams = load_all_team_files()
+    if not existing_teams:
+        return
+    print_info(f"Auto-loading {len(existing_teams)} active squad teams from {TEAMS_DIR}...")
+    for team in existing_teams:
+        gid = team.get("group_id", "default")
+        reg = team.get("region", "BD")
+        clan = team.get("clan_id", "")
+        for a in team.get("accounts", []):
+            uid = str(a.get("uid"))
+            pwd = str(a.get("password"))
+            if not uid or not pwd or uid in bot_state.account_workers:
+                continue
+            ak_val = a.get("aes_ak")
+            if isinstance(ak_val, str) and ak_val:
+                try: ak_val = bytes.fromhex(ak_val)
+                except Exception: ak_val = AES_KEY
+            elif not isinstance(ak_val, (bytes, bytearray)):
+                ak_val = AES_KEY
+            iv_val = a.get("iv_i")
+            if isinstance(iv_val, str) and iv_val:
+                try: iv_val = bytes.fromhex(iv_val)
+                except Exception: iv_val = AES_IV
+            elif not isinstance(iv_val, (bytes, bytearray)):
+                iv_val = AES_IV
+            st_val = int(a.get("server_time") or time.time())
+            tok_val = a.get("jwt_token") or a.get("token")
+            cached_entry = {
+                "uid": uid,
+                "password": pwd,
+                "account_id": str(a.get("account_id") or uid),
+                "nickname": str(a.get("nickname") or f"JXE_{uid[-4:]}"),
+                "region": reg,
+                "level": int(a.get("level", 2) or 2),
+                "exp": int(a.get("exp", 48) or 48),
+                "likes": 0,
+                "token": tok_val,
+                "server_url": _normalize_server_url(a.get("server_url"), reg),
+                "functional_addrs": a.get("functional_addrs") or ("" if str(reg).upper() in ("IND", "ME") else "202.81.106.94:39699"),
+                "informational_addrs": a.get("informational_addrs") or ("" if str(reg).upper() in ("IND", "ME") else "202.81.106.13:39801"),
+                "access_token": a.get("access_token"),
+                "auth_type": "guest",
+                "auth_uid": uid,
+                "auth_password": pwd,
+                "release_version": "OB55",
+                "client_version": "1.132.21",
+                "aes_ak": ak_val,
+                "iv_i": iv_val,
+                "server_time": st_val,
+            }
+            _existing_c = cache_get(uid)
+            if not cached_entry.get("access_token") and isinstance(_existing_c, dict) and _existing_c.get("access_token"):
+                cached_entry["access_token"] = _existing_c["access_token"]
+            if tok_val and cached_entry.get("access_token"):
+                cache_set(uid, cached_entry)
+            bot_state.register_account(
+                uid=str(cached_entry["account_id"]),
+                nickname=cached_entry["nickname"],
+                region=reg,
+                level=cached_entry["level"],
+                exp=cached_entry["exp"],
+                likes=0,
+                token=tok_val,
+                auth_uid=uid,
+                group_id=gid,
+                clan_id=str(clan),
+            )
+            bot_state.update_status(str(cached_entry["account_id"]), "CONNECTING", 0)
+            task = asyncio.create_task(account_loop_guest(uid, pwd, region_override=reg, clan_override=clan, group_id=gid))
+            bot_state.account_workers[uid] = task
+            print_success(f"Autoloaded squad bot UID: {uid} | Clan: {clan}")
+
+
 async def main():
     print_colored("========================================================", Colors.MAGENTA)
     print_colored("          J X E   B R   R A N K   G L O R Y             ", Colors.MAGENTA)
@@ -3689,87 +3764,41 @@ async def main():
     print_info(f"Live Console     : http://localhost:{WEB_PORT}/index")
     print_info(f"Admin Panel      : http://localhost:{WEB_PORT}/admin-panel")
 
-    existing_teams = load_all_team_files()
-    if existing_teams:
-        print_info(f"Auto-loading {len(existing_teams)} active squad teams from {TEAMS_DIR}...")
-        for team in existing_teams:
-            gid = team.get("group_id", "default")
-            reg = team.get("region", "BD")
-            clan = team.get("clan_id", "")
-            for a in team.get("accounts", []):
-                uid = str(a.get("uid"))
-                pwd = str(a.get("password"))
-                if uid and pwd and uid not in bot_state.account_workers:
-                    ak_val = a.get("aes_ak")
-                    if isinstance(ak_val, str) and ak_val:
-                        try: ak_val = bytes.fromhex(ak_val)
-                        except Exception: ak_val = AES_KEY
-                    elif not isinstance(ak_val, (bytes, bytearray)):
-                        ak_val = AES_KEY
-
-                    iv_val = a.get("iv_i")
-                    if isinstance(iv_val, str) and iv_val:
-                        try: iv_val = bytes.fromhex(iv_val)
-                        except Exception: iv_val = AES_IV
-                    elif not isinstance(iv_val, (bytes, bytearray)):
-                        iv_val = AES_IV
-
-                    st_val = int(a.get("server_time") or time.time())
-                    tok_val = a.get("jwt_token") or a.get("token")
-
-                    cached_entry = {
-                        "uid": uid,
-                        "password": pwd,
-                        "account_id": str(a.get("account_id") or uid),
-                        "nickname": str(a.get("nickname") or f"JXE_{uid[-4:]}"),
-                        "region": reg,
-                        "level": int(a.get("level", 2) or 2),
-                        "exp": int(a.get("exp", 48) or 48),
-                        "likes": 0,
-                        "token": tok_val,
-                        "server_url": _normalize_server_url(a.get("server_url"), reg),
-                        "functional_addrs": a.get("functional_addrs") or ("" if str(reg).upper() in ("IND", "ME") else "202.81.106.94:39699"),
-                        "informational_addrs": a.get("informational_addrs") or ("" if str(reg).upper() in ("IND", "ME") else "202.81.106.13:39801"),
-                        "access_token": a.get("access_token"),
-                        "auth_type": "guest",
-                        "auth_uid": uid,
-                        "auth_password": pwd,
-                        "release_version": "OB55",
-                        "client_version": "1.132.21",
-                        "aes_ak": ak_val,
-                        "iv_i": iv_val,
-                        "server_time": st_val,
-                    }
-                    _is_team_tok_fresh = (time.time() - float(team.get("created_at") or 0)) < br_engine.TOKEN_CACHE_TTL
-                    _existing_c = br_engine.cache_get(uid) or cache_get(uid)
-                    if not cached_entry.get("access_token") and isinstance(_existing_c, dict) and _existing_c.get("access_token"):
-                        cached_entry["access_token"] = _existing_c["access_token"]
-                    if tok_val and cached_entry.get("access_token") and _is_team_tok_fresh:
-                        cache_set(uid, cached_entry)
-                        br_engine.cache_set(uid, cached_entry)
-                    bot_state.register_account(
-                        uid=str(cached_entry["account_id"]),
-                        nickname=cached_entry["nickname"],
-                        region=reg,
-                        level=cached_entry["level"],
-                        exp=cached_entry["exp"],
-                        likes=0,
-                        token=tok_val,
-                        auth_uid=uid,
-                        group_id=gid,
-                        clan_id=str(clan),
-                    )
-                    bot_state.update_status(str(cached_entry["account_id"]), "CONNECTING", 0)
-
-                    task = asyncio.create_task(br_engine.account_loop_guest(uid, pwd, region_override=reg, clan_override=clan, group_id=gid))
-                    bot_state.account_workers[uid] = task
-                    print_success(f"Autoloaded squad bot UID: {uid} | Clan: {clan}")
+    await _autoload_teams()
 
     while True:
         await asyncio.sleep(3600)
 
+
+def _get_or_create_event_loop():
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_closed():
+            raise RuntimeError("closed")
+        return loop
+    except Exception:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        return loop
+
+
+_loop = _get_or_create_event_loop()
+app = _loop.run_until_complete(_make_wsgi_bridge_app())
+
+
+async def _make_wsgi_bridge_app():
+    a = create_web_app()
+    try:
+        asyncio.create_task(_autoload_teams())
+    except Exception:
+        pass
+    return a
+
+
 if __name__ == "__main__":
     try:
-        asyncio.run(main())
+        _loop.run_until_complete(main())
     except KeyboardInterrupt:
-        print_warning("JXE Web System stopped.")
+        print_warning("JXE Web System stopped")
+    except Exception:
+        traceback.print_exc()
